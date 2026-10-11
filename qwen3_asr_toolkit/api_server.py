@@ -14,7 +14,18 @@ from urllib.parse import urlparse
 import requests
 import srt
 import uvicorn
-from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    Body,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+)
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -45,6 +56,9 @@ from qwen3_asr_toolkit.services.live_summary import (
     generate_live_summary,
 )
 from qwen3_asr_toolkit.services.meeting_summary import generate_meeting_summary
+from qwen3_asr_toolkit.services.live_diarization import CLOSE_UNAUTHORIZED
+from qwen3_asr_toolkit.services.live_diarization import run_session as run_live_diarization
+from qwen3_asr_toolkit.utils.parakeet_diarization import DiarizationUnavailable, Diarizer
 from qwen3_asr_toolkit.services.report_generation import (
     GroupTranscript,
     generate_report_from_groups,
@@ -132,6 +146,13 @@ _VOICEPRINT_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
 )
 _voiceprint_service: Optional[VoiceprintService] = None
 _voiceprint_service_lock = threading.Lock()
+
+# Live diarization (parakeet.cpp): loaded on the first stream, once. A load
+# that failed is tried again only after a while, not on every stream.
+_diarizer: Optional[Diarizer] = None
+_diarizer_error: Optional[Tuple[float, str]] = None
+_diarizer_lock = threading.Lock()
+_DIARIZER_RETRY_SECONDS = 300
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 # A file_url download holds one of the VOICEPRINT_WORKERS threads: it must finish within this.
 DOWNLOAD_TIMEOUT_SEC = 30.0
@@ -168,6 +189,24 @@ def _get_voiceprint_service() -> VoiceprintService:
                     store=VoiceprintStore(db_path(), MODEL_VERSION),
                 )
     return _voiceprint_service
+
+
+def _get_diarizer() -> Diarizer:
+    global _diarizer, _diarizer_error
+    if _diarizer is not None:
+        return _diarizer
+    with _diarizer_lock:
+        if _diarizer is not None:
+            return _diarizer
+        if _diarizer_error and time.monotonic() - _diarizer_error[0] < _DIARIZER_RETRY_SECONDS:
+            raise DiarizationUnavailable(_diarizer_error[1])
+        try:
+            _diarizer = Diarizer.from_env()
+            _diarizer_error = None
+        except DiarizationUnavailable as exc:
+            _diarizer_error = (time.monotonic(), str(exc))
+            raise
+        return _diarizer
 
 
 def _is_voiceprint_path(path: str) -> bool:
@@ -1095,6 +1134,18 @@ async def list_voiceprints(
 ) -> Dict[str, object]:
     _verify_voiceprint_api_key(x_api_key)
     return await _run_voiceprint_call(lambda service: service.list(limit))
+
+
+@app.websocket("/voiceprints/diarize/stream")
+async def diarize_stream(websocket: WebSocket, latency: str = "low") -> None:
+    """One microphone's live diarization: see qwen3_asr_toolkit.services.live_diarization."""
+    await websocket.accept()
+    try:
+        _verify_api_key(websocket.headers.get("x-api-key"))
+    except HTTPException:
+        await websocket.close(code=CLOSE_UNAUTHORIZED, reason="invalid or missing X-Api-Key header")
+        return
+    await run_live_diarization(websocket, _get_diarizer, latency)
 
 
 @app.delete("/voiceprints/{voiceprint_id}")
