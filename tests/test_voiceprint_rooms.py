@@ -71,6 +71,16 @@ class VoiceprintRoomTests(unittest.TestCase):
         candidates = self.store.search(query, top_k=5, user_ids=self.store.room_user_ids("room-b"))
         self.assertEqual(["user-b"], [candidate["user_id"] for candidate in candidates])
 
+    def test_room_users_lists_a_rooms_members_and_none_for_an_unknown_room(self):
+        from qwen3_asr_toolkit.services.speaker_identification import VoiceprintService
+
+        service = VoiceprintService.__new__(VoiceprintService)
+        service._store = self.store
+        self.store.add_room_members([("room-a", ["user-b", "user-a"])])
+
+        self.assertEqual({"room_id": "room-a", "user_ids": ["user-a", "user-b"]}, service.room_users("room-a"))
+        self.assertEqual({"room_id": "room-z", "user_ids": []}, service.room_users("room-z"))
+
 
 if __name__ == "__main__":
     unittest.main()

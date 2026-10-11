@@ -1078,6 +1078,16 @@ async def add_voiceprint_room_users(
     )
 
 
+@app.get("/voiceprints/rooms/{room_id}/users")
+async def list_voiceprint_room_users(
+    room_id: str,
+    x_api_key: Optional[str] = Header(None, alias="X-Api-Key"),
+) -> Dict[str, object]:
+    """The users a room's voices are searched among, as added to it."""
+    _verify_voiceprint_api_key(x_api_key)
+    return await _run_voiceprint_call(lambda service: service.room_users(room_id))
+
+
 @app.get("/voiceprints")
 async def list_voiceprints(
     limit: Optional[int] = Query(None, ge=1),

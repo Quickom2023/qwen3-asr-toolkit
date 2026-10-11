@@ -130,6 +130,9 @@ class VoiceprintService:
     def add_room_members(self, rooms: Sequence[Tuple[str, Sequence[str]]]) -> Dict[str, object]:
         return self._store.add_room_members(rooms)
 
+    def room_users(self, room_id: str) -> Dict[str, object]:
+        return {"room_id": room_id, "user_ids": self._store.room_user_ids(room_id)}
+
     def list(self, limit: Optional[int] = None) -> Dict[str, object]:
         total, voiceprints = self._store.list(limit)
         return {"total": total, "voiceprints": voiceprints}
