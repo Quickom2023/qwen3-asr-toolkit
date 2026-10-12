@@ -41,6 +41,7 @@ from qwen3_asr_toolkit.utils.srt_parser import (
     _as_list,
     _clean,
     _clean_time,
+    _name_key,
     build_lines,
     parse_transcript,
 )
@@ -213,11 +214,19 @@ def _number_keys(text: str) -> List[Tuple[str, ...]]:
     return keys
 
 
+def _is_speaker(name: str, speaker: str) -> bool:
+    # speaker is "name" or "name - role"; the model writes the name alone.
+    name, speaker = _name_key(name).casefold(), _name_key(speaker).casefold()
+    return speaker == name or speaker.startswith(name + " - ")
+
+
 def verify_sources(summary: Dict[str, object], lines: List[Line]) -> Dict[str, object]:
     """Drop what the transcript does not back.
 
     An action item or question must cite the start time of a real line, whose
-    speaker becomes the question's asker. A table must cite
+    speaker becomes the question's asker. The asker is not one of its own
+    respondents: a model given "bên anh" names the speaker, and a question
+    left asking nobody goes. A table must cite
     at least one, and each of its rows may only contain numbers that occur
     somewhere in the transcript, which rules out invented and computed figures.
     """
@@ -229,11 +238,14 @@ def verify_sources(summary: Dict[str, object], lines: List[Line]) -> Dict[str, o
         known_numbers.update(_number_keys(line.text))
         speakers.setdefault(line.time, line.speaker)
 
-    questions = [
-        dict({"asker": speakers[question["source_time"]]}, **question)
-        for question in summary["questions"]
-        if question["source_time"] in speakers
-    ]
+    questions: List[Dict[str, object]] = []
+    for question in summary["questions"]:
+        asker = speakers.get(question["source_time"])
+        if asker is None:
+            continue
+        respondent = [name for name in question["respondent"] if not _is_speaker(name, asker)]
+        if respondent:
+            questions.append(dict({"asker": asker}, **dict(question, respondent=respondent)))
 
     tables: List[Dict[str, object]] = []
     for table in summary["tables"]:
