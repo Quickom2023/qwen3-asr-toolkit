@@ -392,6 +392,10 @@ class LiveSummaryRequest(BaseModel):
     meeting_id: Optional[str] = None
     # ISO 8601 date or datetime of the meeting; deadlines are dated from it.
     meeting_date: Optional[str] = None
+    # Blocks of srt_content the conference already has summaries for: the
+    # next_block of the last reply it applied. Without it the whole
+    # srt_content is summarised, as before.
+    from_block: Optional[int] = Field(None, ge=0)
 
 
 class ActionItemsRequest(BaseModel):
@@ -981,6 +985,7 @@ def summarize_live(
             speaker_roles=request.speaker_roles,
             meeting_id=request.meeting_id,
             meeting_date=request.meeting_date,
+            from_block=request.from_block,
         )
     except LiveSummaryLLMError as exc:
         # The model failed, not the request: the conference resends these blocks.

@@ -1,11 +1,14 @@
-"""Live summary of the last couple of minutes of a meeting.
+"""Live summary of the newest few minutes of a meeting.
 
-The conference backend calls this about every 2 minutes with only the
-transcript that arrived since its last successful call. The server keeps no
-state; each response covers only its own chunk, and the conference appends it
-to what is already on screen.
+The conference sends its whole transcript on every VAD pause, with
+from_block, the number of its blocks it already has summaries for. Once
+MIN_UNREAD_SECONDS of speech wait after it, the next window of blocks, up to
+MAX_WINDOW_SECONDS, is read; the reply covers only that window and gives
+next_block, the from_block to send next. The server keeps no state: the
+conference appends each reply's lists to what is already on screen. A request
+without from_block is summarised whole, as older conference builds expect.
 
-One LLM call per request. The model writes JSON only. Every action item,
+One LLM call per window. The model writes JSON only. Every action item,
 question and table must name the transcript line it came from, and every number
 in a table must appear in the transcript; code checks both and drops what
 fails. A question's asker is the speaker of the line it cites. The markdown
@@ -34,6 +37,7 @@ from qwen3_asr_toolkit.utils.deadlines import parse_meeting_date
 from qwen3_asr_toolkit.utils.llm_inference import InferenceClient, client_from_env
 from qwen3_asr_toolkit.utils.srt_parser import (
     Line,
+    Segment,
     _as_list,
     _clean,
     _clean_time,
@@ -45,9 +49,16 @@ from qwen3_asr_toolkit.utils.srt_parser import (
 logger = logging.getLogger(__name__)
 
 ENV_PREFIX = "LIVE_SUMMARY"
-# A 2-minute chunk is ~2k chars; this only guards against a caller that stops chunking.
+# A window is ~4k chars; this only guards a request without from_block.
 DEFAULT_MAX_TRANSCRIPT_CHARS = 40000
 TRUNCATION_MARKER = "[... phần đầu đã lược bỏ ...]"
+
+# With from_block: the model is called once this much speech waits after it,
+# measured between block starts, so the conference's 1-2 s VAD calls cost
+# nothing in between.
+MIN_UNREAD_SECONDS = 120
+# A backlog (after a run of 502s) is read this much at a time.
+MAX_WINDOW_SECONDS = 240
 
 MIN_TABLE_COLUMNS = 2
 MIN_TABLE_ROWS = 2
@@ -93,6 +104,27 @@ def truncate_lines(lines: List[str], max_chars: int) -> Tuple[List[str], bool]:
         total += cost
     kept.reverse()
     return kept, len(kept) < len(lines)
+
+
+def window_end(segments: List[Segment], from_block: int) -> int:
+    """End (exclusive) of the blocks to read from from_block.
+
+    from_block itself when fewer than MIN_UNREAD_SECONDS of speech wait after
+    it; otherwise whole blocks starting under MAX_WINDOW_SECONDS after it, and
+    always at least one, so a single long block never stalls the meeting.
+    The unread speech is measured from the earliest unread start, so a block
+    stamped in the future cannot stall it either.
+    """
+    if from_block >= len(segments):
+        return from_block
+    first = segments[from_block].start
+    starts = [segment.start for segment in segments[from_block:]]
+    if max(starts) - min(starts) < MIN_UNREAD_SECONDS:
+        return from_block
+    end = from_block + 1
+    while end < len(segments) and segments[end].start - first < MAX_WINDOW_SECONDS:
+        end += 1
+    return end
 
 
 # ---------------------------------------------------------------- summary
@@ -393,19 +425,20 @@ def _max_transcript_chars() -> int:
     return value if value > 0 else DEFAULT_MAX_TRANSCRIPT_CHARS
 
 
-def generate_live_summary(
-    srt_content: str,
+def _empty_summary() -> Dict[str, object]:
+    return {"key_points": [], "action_items": [], "questions": [], "tables": []}
+
+
+def _summarize(
+    lines: List[Line],
     *,
-    agenda_title: Optional[str] = None,
-    speaker_roles: Optional[Dict[str, str]] = None,
-    meeting_id: Optional[str] = None,
-    meeting_date: Optional[str] = None,
-    client: Optional[InferenceClient] = None,
+    agenda_title: Optional[str],
+    speaker_roles: Optional[Dict[str, str]],
+    meeting_id: Optional[str],
+    meeting_day: Optional[date],
+    client: Optional[InferenceClient],
 ) -> Dict[str, object]:
-    meeting_day = parse_meeting_date(meeting_date)
-    lines = build_lines(parse_transcript(srt_content), speaker_roles)
-    if not lines:
-        raise ValueError("Field 'srt_content' contains no spoken text.")
+    """One model call over lines: the verified summary and its markdown."""
     transcript, truncated = truncate_lines(
         [line.render() for line in lines], _max_transcript_chars()
     )
@@ -459,3 +492,52 @@ def generate_live_summary(
         "summary": summary,
         "content": render_markdown(summary)
     }
+
+
+def generate_live_summary(
+    srt_content: str,
+    *,
+    agenda_title: Optional[str] = None,
+    speaker_roles: Optional[Dict[str, str]] = None,
+    meeting_id: Optional[str] = None,
+    meeting_date: Optional[str] = None,
+    from_block: Optional[int] = None,
+    client: Optional[InferenceClient] = None,
+) -> Dict[str, object]:
+    """Summarise srt_content, or with from_block, only its next window.
+
+    With from_block the reply also echoes it and gives next_block; when
+    next_block == from_block nothing was read and no model was called.
+    """
+    meeting_day = parse_meeting_date(meeting_date)
+    segments = parse_transcript(srt_content)
+    options = dict(
+        agenda_title=agenda_title,
+        speaker_roles=speaker_roles,
+        meeting_id=meeting_id,
+        meeting_day=meeting_day,
+        client=client,
+    )
+    if from_block is None:
+        lines = build_lines(segments, speaker_roles)
+        if not lines:
+            raise ValueError("Field 'srt_content' contains no spoken text.")
+        return _summarize(lines, **options)
+
+    if not 0 <= from_block <= len(segments):
+        raise ValueError(
+            "Field 'from_block' must be between 0 and %d (the blocks in 'srt_content'), not %d."
+            % (len(segments), from_block)
+        )
+    end = window_end(segments, from_block)
+    # Blocks with no text still count: the conference numbers every block it sent.
+    lines = build_lines(segments[from_block:end], speaker_roles)
+    if lines:
+        logger.info(
+            "live summary window meeting_id=%s from_block=%d next_block=%d of %d",
+            meeting_id or "-", from_block, end, len(segments),
+        )
+        result = _summarize(lines, **options)
+    else:
+        result = {"summary": _empty_summary(), "content": ""}
+    return dict({"from_block": from_block, "next_block": end}, **result)
