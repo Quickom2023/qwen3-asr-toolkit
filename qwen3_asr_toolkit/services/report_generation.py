@@ -682,7 +682,7 @@ def generate_report_from_groups(
     if not groups:
         raise ValueError("Cần ít nhất một tổ để tổng hợp báo cáo.")
 
-    resolved_client = client if client is not None else client_from_env("REPORT", model)
+    resolved_client = client if client is not None else client_from_env(model)
 
     points = extract_points(groups, resolved_client)
     # No opinions is an empty report, not an error.

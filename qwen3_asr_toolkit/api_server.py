@@ -50,10 +50,8 @@ from qwen3_asr_toolkit.services.report_generation import (
     generate_report_from_groups,
 )
 from qwen3_asr_toolkit.utils.qwen3asr import QwenASR
-from qwen3_asr_toolkit.services.speaker_attribution import (
-    attribute_speakers_as_srt,
-    client_from_env,
-)
+from qwen3_asr_toolkit.services.speaker_attribution import attribute_speakers_as_srt
+from qwen3_asr_toolkit.utils.llm_inference import client_from_env
 from qwen3_asr_toolkit.utils.spoken_numbers import fix_lisped_five
 from qwen3_asr_toolkit.services.task_generation import (
     ActionItemsLLMError,

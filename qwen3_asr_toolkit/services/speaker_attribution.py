@@ -6,7 +6,6 @@ See docs/superpowers/specs/2026-08-19-speaker-attribution-design.md
 import argparse
 import bisect
 import json
-import os
 import re
 import sys
 import unicodedata
@@ -16,19 +15,9 @@ from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
 from typing import Dict, List, Optional, Tuple
 
-import requests
-
-try:
-    from dotenv import find_dotenv, load_dotenv  # type: ignore
-except Exception:
-    find_dotenv = None
-    load_dotenv = None
-
-# Mirrors api_server.py:43. Without this the CLI resolves a different provider than
-# the API server does, because only api_server.py was loading .env. override=False
-# keeps real environment variables authoritative over the file.
-if load_dotenv and find_dotenv:
-    load_dotenv(find_dotenv(usecwd=True), override=False)
+# Importing llm_inference also loads .env, so the CLI resolves the same model
+# server as the API server.
+from qwen3_asr_toolkit.utils.llm_inference import InferenceClient, client_from_env
 
 STREAM_SEPARATOR = "\n"
 
@@ -102,167 +91,6 @@ def build_transcript(cues: List[Cue]) -> Transcript:
     return Transcript(text=STREAM_SEPARATOR.join(parts), cues=cues, spans=spans)
 
 
-DEFAULT_TIMEOUT_SECONDS = 300
-DEFAULT_NUM_CTX = 32768
-DEFAULT_CHAT_MODEL = "qwen3.5:4b"
-_FENCE_PATTERN = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
-
-
-@dataclass
-class LLMConfig:
-    provider: str
-    endpoint: str
-    api_key: str
-    model: str
-    timeout: int = DEFAULT_TIMEOUT_SECONDS
-    num_ctx: int = DEFAULT_NUM_CTX
-
-
-def _normalize_endpoint(base: str, provider: str) -> str:
-    cleaned = base.strip().rstrip("/")
-    if provider == "ollama":
-        if cleaned.endswith("/api/chat"):
-            return cleaned
-        if cleaned.endswith("/v1"):
-            cleaned = cleaned[: -len("/v1")]
-        return cleaned + "/api/chat"
-    if cleaned.endswith("/chat/completions"):
-        return cleaned
-    if not cleaned.endswith("/v1"):
-        cleaned = cleaned + "/v1"
-    return cleaned + "/chat/completions"
-
-
-def build_payload(
-    config: LLMConfig,
-    *,
-    system_prompt: str,
-    user_prompt: str,
-    schema: Dict[str, object],
-    max_tokens: int,
-) -> Dict[str, object]:
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt},
-    ]
-    if config.provider == "ollama":
-        return {
-            "model": config.model,
-            "stream": False,
-            "think": False,
-            "keep_alive": "-5m",
-            "format": schema,
-            "options": {
-                "temperature": 0,
-                "top_p": 0.8,
-                "top_k": 20,
-                "repeat_penalty": 1.0,
-                "num_ctx": config.num_ctx,
-                "num_predict": max_tokens,
-            },
-            "messages": messages,
-        }
-    return {
-        "model": config.model,
-        "stream": False,
-        "temperature": 0,
-        "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
-        "messages": messages,
-    }
-
-
-def _extract_content(body: Dict[str, object], provider: str) -> str:
-    if provider == "ollama":
-        message = body.get("message")
-    else:
-        choices = body.get("choices")
-        if not isinstance(choices, list) or not choices:
-            raise ValueError("LLM response missing choices.")
-        first = choices[0]
-        message = first.get("message") if isinstance(first, dict) else None
-    if not isinstance(message, dict):
-        raise ValueError("LLM response missing message.")
-    content = message.get("content", "")
-    if not isinstance(content, str):
-        raise ValueError("LLM response content is not text.")
-    return _FENCE_PATTERN.sub("", content).strip()
-
-
-class LLMClient:
-    def __init__(self, config: LLMConfig) -> None:
-        self.config = config
-
-    def complete_json(
-        self,
-        *,
-        system_prompt: str,
-        user_prompt: str,
-        schema: Dict[str, object],
-        max_tokens: int = 2048,
-    ) -> Dict[str, object]:
-        payload = build_payload(
-            self.config,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            schema=schema,
-            max_tokens=max_tokens,
-        )
-        headers = {"Content-Type": "application/json"}
-        if self.config.api_key:
-            headers["Authorization"] = "Bearer " + self.config.api_key
-        try:
-            response = requests.post(
-                self.config.endpoint,
-                headers=headers,
-                json=payload,
-                timeout=self.config.timeout,
-            )
-            response.raise_for_status()
-        except requests.HTTPError as exc:
-            detail = exc.response.text if exc.response is not None else str(exc)
-            raise ValueError("LLM API request failed: " + detail) from exc
-        except requests.RequestException as exc:
-            raise ValueError("LLM API request failed: " + str(exc)) from exc
-
-        content = _extract_content(response.json(), self.config.provider)
-        try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError as exc:
-            raise ValueError("LLM returned invalid JSON: " + content[:200]) from exc
-        if not isinstance(parsed, dict):
-            raise ValueError("LLM returned JSON that is not an object.")
-        return parsed
-
-
-def client_from_env(model: Optional[str] = None) -> LLMClient:
-    base = (
-        os.getenv("SPEAKER_ATTRIBUTION_API_URL", "").strip()
-        or os.getenv("SPEAKER_ATTRIBUTION_BASE_URL", "").strip()
-        or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
-    )
-    provider = os.getenv("SPEAKER_ATTRIBUTION_PROVIDER", "").strip().lower()
-    if provider not in ("ollama", "openai"):
-        provider = "ollama" if ("/api/chat" in base or ":11434" in base) else "openai"
-    resolved_model = (
-        (model or "").strip()
-        or os.getenv("SPEAKER_ATTRIBUTION_MODEL", "").strip()
-        or DEFAULT_CHAT_MODEL
-    )
-    api_key = (
-        os.getenv("SPEAKER_ATTRIBUTION_API_KEY", "").strip()
-        or os.getenv("OPENAI_API_KEY", "").strip()
-    )
-    return LLMClient(
-        LLMConfig(
-            provider=provider,
-            endpoint=_normalize_endpoint(base, provider),
-            api_key=api_key,
-            model=resolved_model,
-        )
-    )
-
-
 DEFAULT_CHUNK_SIZE = 3000
 DEFAULT_OVERLAP = 300
 
@@ -309,10 +137,12 @@ EVENT_SCHEMA: Dict[str, object] = {
                     "name": {"type": "string"},
                 },
                 "required": ["type", "quote", "name"],
+                "additionalProperties": False,
             },
         }
     },
     "required": ["events"],
+    "additionalProperties": False,
 }
 
 EXTRACTION_PROMPT = """
@@ -364,7 +194,7 @@ class RawEvent:
     name: str
 
 
-def extract_events(chunk: Chunk, client: "LLMClient") -> List[RawEvent]:
+def extract_events(chunk: Chunk, client: InferenceClient) -> List[RawEvent]:
     payload = client.complete_json(
         system_prompt=EXTRACTION_PROMPT,
         user_prompt="Đoạn văn bản:\n\n" + chunk.text,
@@ -634,7 +464,7 @@ DEFAULT_MAX_WORKERS = 4
 def attribute_speakers(
     raw_transcript: str,
     *,
-    client: Optional[LLMClient] = None,
+    client: Optional[InferenceClient] = None,
     roster: Optional[List[str]] = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     overlap: int = DEFAULT_OVERLAP,
@@ -735,7 +565,7 @@ def group_turns_as_srt(
 def attribute_speakers_as_srt(
     raw_transcript: str,
     *,
-    client: Optional[LLMClient] = None,
+    client: Optional[InferenceClient] = None,
     roster: Optional[List[str]] = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     overlap: int = DEFAULT_OVERLAP,

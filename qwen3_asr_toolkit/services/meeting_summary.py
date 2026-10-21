@@ -1,7 +1,7 @@
 """Short summary of a whole meeting transcript.
 
-OpenAI-compatible chat calls over the same transcript, run in parallel, and
-their Markdown joined in order:
+Chat calls over the same transcript, run in parallel, and their Markdown
+joined in order:
 
 1. Overview: purpose, highlights, key content, and upcoming plans when the
    transcript has any. Brief, capped at 6 bullets. Always made.
@@ -15,47 +15,9 @@ details must be complete; one prompt asking for both drops tasks to stay short.
 """
 
 import concurrent.futures
-import os
 from typing import Dict, Optional
 
-import requests
-
-
-def _get_openai_base_url() -> str:
-    return os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-
-
-def _get_default_summary_model() -> str:
-    return os.getenv("OPENAI_SUMMARY_MODEL", "gpt-4.1-mini")
-
-
-def _extract_openai_message_content(response_json: Dict[str, object]) -> str:
-    choices = response_json.get("choices")
-    if not isinstance(choices, list) or not choices:
-        raise ValueError("OpenAI response missing choices")
-
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        raise ValueError("OpenAI response has invalid choice format")
-
-    message = first_choice.get("message")
-    if not isinstance(message, dict):
-        raise ValueError("OpenAI response missing message")
-
-    content = message.get("content", "")
-    if isinstance(content, str):
-        return content.strip()
-
-    if isinstance(content, list):
-        text_parts = []
-        for item in content:
-            if isinstance(item, dict) and item.get("type") == "text":
-                text_value = item.get("text", "")
-                if isinstance(text_value, str):
-                    text_parts.append(text_value)
-        return "\n".join(part for part in text_parts if part).strip()
-
-    return str(content).strip()
+from qwen3_asr_toolkit.utils.llm_inference import InferenceClient, client_from_env
 
 
 def _build_language_instruction(locale: Optional[str]) -> str:
@@ -161,43 +123,6 @@ def _build_details_system_prompt(locale: Optional[str]) -> str:
     )
 
 
-def _request_markdown(
-    endpoint: str,
-    headers: Dict[str, str],
-    model_name: str,
-    system_prompt: str,
-    text: str,
-    temperature: float,
-    max_tokens: int,
-) -> str:
-    payload = {
-        "model": model_name,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "messages": [
-            {
-                "role": "system",
-                "content": system_prompt,
-            },
-            {
-                "role": "user",
-                "content": text,
-            },
-        ],
-    }
-
-    try:
-        response = requests.post(endpoint, headers=headers, json=payload, timeout=300)
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        detail = exc.response.text if exc.response is not None else str(exc)
-        raise ValueError(f"OpenAI API request failed: {detail}") from exc
-    except requests.RequestException as exc:
-        raise ValueError(f"OpenAI API request failed: {exc}") from exc
-
-    return _extract_openai_message_content(response.json())
-
-
 def generate_meeting_summary(
     text: str,
     model: Optional[str],
@@ -205,21 +130,13 @@ def generate_meeting_summary(
     temperature: float,
     max_tokens: int,
     include_details: bool = False,
+    client: Optional[InferenceClient] = None,
 ) -> Dict[str, object]:
     """max_tokens applies to each call, not to their sum."""
     if not text or not text.strip():
         raise ValueError("Field 'text' must not be empty.")
 
-    openai_api_key = os.getenv("OPENAI_API_KEY")
-    if not openai_api_key:
-        raise ValueError("OPENAI_API_KEY is not configured.")
-
-    model_name = model or _get_default_summary_model()
-    endpoint = _get_openai_base_url() + "/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {openai_api_key}",
-        "Content-Type": "application/json",
-    }
+    resolved_client = client if client is not None else client_from_env(model)
     system_prompts = [_build_summary_system_prompt(locale, include_details)]
     if include_details:
         system_prompts.append(_build_details_system_prompt(locale))
@@ -227,14 +144,11 @@ def generate_meeting_summary(
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(system_prompts)) as executor:
         futures = [
             executor.submit(
-                _request_markdown,
-                endpoint,
-                headers,
-                model_name,
-                system_prompt,
-                text,
-                temperature,
-                max_tokens,
+                resolved_client.complete_text,
+                system_prompt=system_prompt,
+                user_prompt=text,
+                temperature=temperature,
+                max_tokens=max_tokens,
             )
             for system_prompt in system_prompts
         ]

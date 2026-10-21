@@ -37,10 +37,9 @@ from qwen3_asr_toolkit.utils.srt_parser import Line, _clean, build_lines, parse_
 
 logger = logging.getLogger(__name__)
 
-# The model server and model come from the LIVE_SUMMARY_* variables, shared
-# with the live summary. This route has no settings of its own: the
-# constants below are the whole configuration.
-LLM_ENV_PREFIX = "LIVE_SUMMARY"
+# The model server and model come from the shared MODEL_* variables. This
+# route has no settings of its own: the constants below are the whole
+# configuration.
 
 # About 5-8 minutes of speech: the two 1-hour meetings in tests/fixtures run
 # at 750-1100 characters a minute.
@@ -290,7 +289,7 @@ def find_action_items(
     chunks = chunk_lines(lines, CHUNK_MAX_CHARS)
     agenda = _clean(agenda_title)
     chairs = chair_labels(speaker_roles)
-    resolved_client = client if client is not None else client_from_env(LLM_ENV_PREFIX)
+    resolved_client = client if client is not None else client_from_env()
 
     started = time.monotonic()
     with ThreadPoolExecutor(max_workers=llm_workers(resolved_client)) as pool:

@@ -20,7 +20,7 @@ except Exception:
     find_dotenv = None
     load_dotenv = None
 
-# Mirrors api_server.py and speaker_attribution.py: load .env directly rather
+# Mirrors api_server.py: load .env directly rather
 # than relying on being imported after another module's load_dotenv() call.
 # override=False keeps real environment variables authoritative over the file.
 if load_dotenv and find_dotenv:
@@ -28,6 +28,7 @@ if load_dotenv and find_dotenv:
 
 
 DEFAULT_CHAT_MODEL = "gpt-4.1-mini"
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_TIMEOUT_SECONDS = 300
 DEFAULT_NUM_CTX = int(os.getenv("DEFAULT_NUM_CTX", "32768"))
 DEFAULT_TOP_P = 1.0
@@ -358,25 +359,19 @@ class InferenceClient:
         return parsed
 
 
-def client_from_env(prefix: str = "REPORT", model: Optional[str] = None) -> InferenceClient:
-    base = (
-        os.getenv(prefix + "_API_URL", "").strip()
-        or os.getenv(prefix + "_BASE_URL", "").strip()
-        or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
-    )
-    provider = os.getenv(prefix + "_PROVIDER", "").strip().lower()
+def client_from_env(model: Optional[str] = None) -> InferenceClient:
+    """Build the one client every service shares, from MODEL_PROVIDER,
+    MODEL_BASE_URL and MODEL_NAME. A non-empty model overrides MODEL_NAME."""
+    base = os.getenv("MODEL_BASE_URL", "").strip() or DEFAULT_BASE_URL
+    provider = os.getenv("MODEL_PROVIDER", "").strip().lower()
     if provider not in ("ollama", "openai"):
         provider = "ollama" if ("/api/chat" in base or ":11434" in base) else "openai"
     resolved_model = (
         (model or "").strip()
-        or os.getenv(prefix + "_MODEL", "").strip()
-        or os.getenv("OPENAI_SUMMARY_MODEL", "").strip()
+        or os.getenv("MODEL_NAME", "").strip()
         or DEFAULT_CHAT_MODEL
     )
-    api_key = (
-        os.getenv(prefix + "_API_KEY", "").strip()
-        or os.getenv("OPENAI_API_KEY", "").strip()
-    )
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
     return InferenceClient(
         InferenceConfig(
             provider=provider,

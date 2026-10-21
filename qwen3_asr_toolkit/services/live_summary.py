@@ -463,7 +463,7 @@ def _summarize(
         chairs=chair_labels(speaker_roles),
         truncated=truncated,
     )
-    resolved_client = client if client is not None else client_from_env(ENV_PREFIX)
+    resolved_client = client if client is not None else client_from_env()
     try:
         raw = resolved_client.complete_json(
             system_prompt=SYSTEM_PROMPT,

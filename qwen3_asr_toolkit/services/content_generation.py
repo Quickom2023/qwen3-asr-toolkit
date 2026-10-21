@@ -1,12 +1,9 @@
-﻿import os
-from pathlib import Path
-from typing import Dict, List, Optional
+﻿from pathlib import Path
+from typing import Dict, Optional
 
-import requests
+from qwen3_asr_toolkit.utils.llm_inference import InferenceClient, client_from_env
 
 
-DEFAULT_CHAT_MODEL = "gpt-4.1-mini"
-DEFAULT_TIMEOUT_SECONDS = 300
 MINUTES_CONCLUSION_PROMPT = """
 Bạn là trợ lý tóm tắt văn bản chuyên nghiệp. Nhiệm vụ của bạn là tóm tắt nội dung một cách rõ ràng, đầy đủ và có cấu trúc mạch lạc.
 
@@ -38,55 +35,6 @@ Bỏ qua hoàn toàn các phần lời chào hỏi, cảm ơn, khai mạc hoặc
 """
 
 
-def _normalize_chat_endpoint(value: str) -> str:
-    cleaned = value.strip().rstrip("/")
-    if cleaned.endswith("/chat/completions"):
-        return cleaned
-    if cleaned.endswith("/v1"):
-        return cleaned + "/chat/completions"
-    return cleaned + "/v1/chat/completions"
-
-
-def _get_endpoint(prefix: str) -> str:
-    api_url = os.getenv(f"{prefix}_API_URL", "").strip()
-    if api_url:
-        return _normalize_chat_endpoint(api_url)
-
-    base_url = os.getenv(f"{prefix}_BASE_URL", "").strip()
-    if base_url:
-        return _normalize_chat_endpoint(base_url)
-
-    fallback_base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").strip()
-    return _normalize_chat_endpoint(fallback_base_url)
-
-
-def _get_api_key(prefix: str) -> str:
-    api_key = os.getenv(f"{prefix}_API_KEY", "").strip()
-    if api_key:
-        return api_key
-
-    fallback_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if fallback_key:
-        return fallback_key
-
-    raise ValueError(f"{prefix}_API_KEY or OPENAI_API_KEY is not configured.")
-
-
-def _get_model(prefix: str, explicit_model: Optional[str]) -> str:
-    if explicit_model and explicit_model.strip():
-        return explicit_model.strip()
-
-    configured_model = os.getenv(f"{prefix}_MODEL", "").strip()
-    if configured_model:
-        return configured_model
-
-    fallback_model = os.getenv("OPENAI_SUMMARY_MODEL", "").strip()
-    if fallback_model:
-        return fallback_model
-
-    return DEFAULT_CHAT_MODEL
-
-
 def _load_reference_text(filename: str) -> str:
     current = Path(__file__).resolve()
     for parent in current.parents:
@@ -94,76 +42,6 @@ def _load_reference_text(filename: str) -> str:
         if candidate.exists():
             return candidate.read_text(encoding="utf-8").strip()
     return ""
-
-
-def _call_chat_completion(
-    *,
-    endpoint: str,
-    api_key: str,
-    model: str,
-    system_prompt: str,
-    user_prompt: str,
-    temperature: Optional[float] = 0.5,
-    max_tokens: int,
-) -> Dict[str, object]:
-    payload = {
-        "model": model,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
-    try:
-        response = requests.post(
-            endpoint,
-            headers=headers,
-            json=payload,
-            timeout=DEFAULT_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        detail = exc.response.text if exc.response is not None else str(exc)
-        raise ValueError(f"LLM API request failed: {detail}") from exc
-    except requests.RequestException as exc:
-        raise ValueError(f"LLM API request failed: {exc}") from exc
-
-    return response.json()
-
-
-def _extract_message_content(response_json: Dict[str, object]) -> str:
-    choices = response_json.get("choices")
-    if not isinstance(choices, list) or not choices:
-        raise ValueError("LLM response missing choices.")
-
-    first_choice = choices[0]
-    if not isinstance(first_choice, dict):
-        raise ValueError("LLM response choice has invalid format.")
-
-    message = first_choice.get("message")
-    if not isinstance(message, dict):
-        raise ValueError("LLM response missing message.")
-
-    content = message.get("content", "")
-    if isinstance(content, str):
-        return content.strip()
-
-    if isinstance(content, list):
-        chunks: List[str] = []
-        for item in content:
-            if isinstance(item, dict):
-                text_value = item.get("text")
-                if isinstance(text_value, str) and text_value.strip():
-                    chunks.append(text_value.strip())
-        return "\n".join(chunks).strip()
-
-    return str(content).strip()
 
 
 def build_each_person_prompt(
@@ -365,6 +243,7 @@ def generate_each_person_from_transcript(
     max_tokens: int = 6000,
     include_prompt: bool = False,
     system_prompt: Optional[str] = None,
+    client: Optional[InferenceClient] = None,
 ) -> Dict[str, object]:
     if not transcript or not transcript.strip():
         raise ValueError("Field 'transcript' must not be empty.")
@@ -374,9 +253,7 @@ def generate_each_person_from_transcript(
         if system_prompt and system_prompt.strip()
         else build_each_person_prompt(locale)
     )
-    endpoint = _get_endpoint("TRANSCRIPT_SUMMARY")
-    api_key = _get_api_key("TRANSCRIPT_SUMMARY")
-    model_name = _get_model("TRANSCRIPT_SUMMARY", model)
+    resolved_client = client if client is not None else client_from_env(model)
 
     user_prompt = (
         "Convert the following transcript excerpt into the target format.\n\n"
@@ -384,16 +261,12 @@ def generate_each_person_from_transcript(
         f"{transcript.strip()}"
     )
 
-    response_json = _call_chat_completion(
-        endpoint=endpoint,
-        api_key=api_key,
-        model=model_name,
+    generated_text = resolved_client.complete_text(
         system_prompt=prompt,
         user_prompt=user_prompt,
         temperature=temperature,
         max_tokens=max_tokens,
     )
-    generated_text = _extract_message_content(response_json)
 
     response: Dict[str, object] = {
         "content": generated_text,
@@ -411,14 +284,13 @@ def generate_conclusions_from_summaries(
     temperature: float = 0.2,
     max_tokens: int = 10000,
     include_prompt: bool = False,
+    client: Optional[InferenceClient] = None,
 ) -> Dict[str, object]:
     if not transcript or not transcript.strip():
         raise ValueError("Field 'transcript' must not be empty.")
 
     prompt = build_conclusions_prompt(locale)
-    endpoint = _get_endpoint("MEETING_MINUTES")
-    api_key = _get_api_key("MEETING_MINUTES")
-    model_name = _get_model("MEETING_MINUTES", model)
+    resolved_client = client if client is not None else client_from_env(model)
 
     user_prompt = (
         "Generate the complete conclusions document from the following transcript.\n\n"
@@ -426,16 +298,12 @@ def generate_conclusions_from_summaries(
         f"{transcript.strip()}"
     )
 
-    response_json = _call_chat_completion(
-        endpoint=endpoint,
-        api_key=api_key,
-        model=model_name,
+    generated_text = resolved_client.complete_text(
         system_prompt=prompt,
         user_prompt=user_prompt,
         temperature=temperature,
         max_tokens=max_tokens,
     )
-    generated_text = _extract_message_content(response_json)
 
     response: Dict[str, object] = {
         "content": generated_text,
