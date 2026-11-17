@@ -526,6 +526,12 @@ def generate_live_summary(
     """
     meeting_day = parse_meeting_date(meeting_date)
     segments = parse_transcript(srt_content)
+    # from_block=None means the conference sent no cursor: the whole text goes to one call.
+    print(
+        "live summary request meeting_id=%s chars=%d blocks=%d from_block=%s"
+        % (meeting_id or "-", len(srt_content), len(segments), from_block),
+        flush=True,
+    )
     options = dict(
         agenda_title=agenda_title,
         speaker_roles=speaker_roles,
