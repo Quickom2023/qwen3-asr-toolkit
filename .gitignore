@@ -188,3 +188,4 @@ examples/*
 /tmp
 tests
 context
+db/

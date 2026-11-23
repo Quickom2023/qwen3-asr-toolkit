@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 import requests
 import srt
 import uvicorn
-from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, Header, HTTPException, Path, Query, Request, UploadFile
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -1107,6 +1107,16 @@ async def delete_voiceprint(
 ) -> Dict[str, object]:
     _verify_voiceprint_api_key(x_api_key)
     return await _run_voiceprint_call(lambda service: service.delete(voiceprint_id))
+
+
+@app.delete("/voiceprints/users/{user_id}")
+async def delete_user_voiceprint(
+    user_id: str = Path(..., min_length=1, max_length=128),
+    x_api_key: Optional[str] = Header(None, alias="X-Api-Key"),
+) -> Dict[str, object]:
+    """Removes the user's voiceprint; room membership is kept."""
+    _verify_voiceprint_api_key(x_api_key)
+    return await _run_voiceprint_call(lambda service: service.delete_user(user_id))
 
 
 # @app.post("/transcribe-cmd")

@@ -142,3 +142,11 @@ class VoiceprintService:
         if deleted is None:
             raise VoiceprintError(404, "not_found", f"No voiceprint with id {voiceprint_id}.")
         return {**deleted, "deleted": True}
+
+    def delete_user(self, user_id: str) -> Dict[str, object]:
+        voiceprint_id = self._store.voiceprint_id(user_id)
+        # None from delete too: another process may have removed it since the lookup.
+        deleted = None if voiceprint_id is None else self._store.delete(voiceprint_id)
+        if deleted is None:
+            raise VoiceprintError(404, "not_found", f"User '{user_id}' has no voiceprint.")
+        return {**deleted, "deleted": True}
