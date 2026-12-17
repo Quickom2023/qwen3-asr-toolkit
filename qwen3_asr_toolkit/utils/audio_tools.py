@@ -116,76 +116,57 @@ def has_speech(wav: np.ndarray, worker_vad_model, threshold: float = 0.2) -> boo
     return bool(speech_timestamps)
 
 
+def _silence_split_points(speech_timestamps: list[dict]) -> list[tuple[int, int]]:
+    """(midpoint, length) of every silence between two speech segments, in samples."""
+    points = []
+    for prev, nxt in zip(speech_timestamps, speech_timestamps[1:]):
+        gap = nxt['start'] - prev['end']
+        if gap > 0:
+            points.append(((prev['end'] + nxt['start']) // 2, gap))
+    return points
+
+
 def process_vad(wav: np.ndarray, worker_vad_model, segment_threshold_s: int = 120, max_segment_threshold_s: int = 180) -> list[np.ndarray]:
+    """Cut wav into segments of at most max_segment_threshold_s, in the middle of silences.
+
+    A cut at the start of speech clips the first syllable, so every cut goes to the middle
+    of the gap between two speech segments. Each segment is at least segment_threshold_s / 2
+    long when it can be; within that window the longest silence wins. With no silence in the
+    window, the cut falls at max_segment_threshold_s.
+    """
     try:
         _debug_log(
             f"process_vad start: wav_len={len(wav)}, segment_threshold_s={segment_threshold_s}, "
             f"max_segment_threshold_s={max_segment_threshold_s}"
         )
-        vad_params = {
-            'sampling_rate': WAV_SAMPLE_RATE,
-            'return_seconds': False,
-            'min_speech_duration_ms': 1500,
-            'min_silence_duration_ms': 500
-        }
-
         speech_timestamps = get_speech_timestamps(
             wav,
             worker_vad_model,
-            **vad_params
+            sampling_rate=WAV_SAMPLE_RATE,
+            return_seconds=False,
+            min_speech_duration_ms=250,
+            min_silence_duration_ms=100,
         )
         _debug_log(f"speech_timestamps count={len(speech_timestamps) if speech_timestamps else 0}")
-        if speech_timestamps:
-            preview = speech_timestamps[:5]
-            _debug_log(f"speech_timestamps preview={preview}")
-
         if not speech_timestamps:
             raise ValueError("No speech segments detected by VAD.")
 
-        potential_split_points_s = {0.0, len(wav)}
-        for i in range(len(speech_timestamps)):
-            start_of_next_s = speech_timestamps[i]['start']
-            if start_of_next_s is None:
-                _debug_log(f"speech_timestamps[{i}]['start'] is None; full_item={speech_timestamps[i]}")
-            potential_split_points_s.add(start_of_next_s)
-        sorted_potential_splits = sorted(list(potential_split_points_s))
+        silences = _silence_split_points(speech_timestamps)
+        total = len(wav)
+        min_len = int(segment_threshold_s * WAV_SAMPLE_RATE / 2)
+        max_len = int(max_segment_threshold_s * WAV_SAMPLE_RATE)
 
-        final_split_points_s = {0.0, len(wav)}
-        segment_threshold_samples = segment_threshold_s * WAV_SAMPLE_RATE
-        target_time = segment_threshold_samples
-        while target_time < len(wav):
-            closest_point = min(sorted_potential_splits, key=lambda p: abs(p - target_time))
-            final_split_points_s.add(closest_point)
-            target_time += segment_threshold_samples
-        final_ordered_splits = sorted(list(final_split_points_s))
-
-        max_segment_threshold_samples = max_segment_threshold_s * WAV_SAMPLE_RATE
-        new_split_points = [0.0]
-
-        # Make sure that each audio segment does not exceed max_segment_threshold_s
-        for i in range(1, len(final_ordered_splits)):
-            start = final_ordered_splits[i - 1]
-            end = final_ordered_splits[i]
-            segment_length = end - start
-
-            if segment_length <= max_segment_threshold_samples:
-                new_split_points.append(end)
+        splits = [0]
+        while total - splits[-1] > max_len:
+            start = splits[-1]
+            window = [(p, gap) for p, gap in silences if start + min_len <= p <= start + max_len]
+            if window:
+                splits.append(max(window, key=lambda item: item[1])[0])
             else:
-                num_subsegments = int(np.ceil(segment_length / max_segment_threshold_samples))
-                subsegment_length = segment_length / num_subsegments
+                splits.append(start + max_len)
+        splits.append(total)
 
-                for j in range(1, num_subsegments):
-                    split_point = start + j * subsegment_length
-                    new_split_points.append(split_point)
-
-                new_split_points.append(end)
-
-        segmented_wavs = []
-        for i in range(len(new_split_points) - 1):
-            start_sample = int(new_split_points[i])
-            end_sample = int(new_split_points[i + 1])
-            segmented_wavs.append((start_sample, end_sample, wav[start_sample:end_sample]))
-        return segmented_wavs
+        return [(s, e, wav[s:e]) for s, e in zip(splits, splits[1:])]
 
     except Exception as e:
         _debug_log(f"process_vad exception: {e.__class__.__name__}: {e}")
@@ -193,17 +174,12 @@ def process_vad(wav: np.ndarray, worker_vad_model, segment_threshold_s: int = 12
         segmented_wavs = []
         total_samples = len(wav)
         max_chunk_size_samples = max_segment_threshold_s * WAV_SAMPLE_RATE
-        _debug_log(
-            f"fallback chunking: total_samples={total_samples}, max_chunk_size_samples={max_chunk_size_samples}"
-        )
-
         for start_sample in range(0, total_samples, max_chunk_size_samples):
             end_sample = min(start_sample + max_chunk_size_samples, total_samples)
             segment = wav[start_sample:end_sample]
             if len(segment) > 0:
                 segmented_wavs.append((start_sample, end_sample, segment))
         _debug_log(f"fallback chunking produced segments={len(segmented_wavs)}")
-
         return segmented_wavs
 
 

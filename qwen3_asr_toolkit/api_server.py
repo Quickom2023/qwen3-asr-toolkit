@@ -332,9 +332,9 @@ class TranscribeRequest(BaseModel):
     skip_failed: bool = False
     max_retries: int = 10
     num_threads: int = 4
-    vad_segment_threshold: int = 120
-    max_segment_seconds: int = 180
-    vad_trigger_seconds: int = 180
+    vad_segment_threshold: int = 20
+    max_segment_seconds: int = 30
+    vad_trigger_seconds: int = 30
     tmp_dir: str = DEFAULT_TMP_DIR
     save_srt: bool = False
     include_srt: bool = True
@@ -1190,9 +1190,9 @@ def transcribe_upload(
     skip_failed: bool = Form(False),
     max_retries: int = Form(10),
     num_threads: int = Form(8),
-    vad_segment_threshold: int = Form(60),
-    max_segment_seconds: int = Form(120),
-    vad_trigger_seconds: int = Form(70),
+    vad_segment_threshold: int = Form(20),
+    max_segment_seconds: int = Form(30),
+    vad_trigger_seconds: int = Form(30),
     tmp_dir: str = Form(DEFAULT_TMP_DIR),
     save_srt: bool = Form(False),
     include_srt: bool = Form(True),
@@ -1245,9 +1245,9 @@ def transcribe_openai(
     skip_failed: bool = Form(False),
     max_retries: int = Form(10),
     num_threads: int = Form(8),
-    vad_segment_threshold: int = Form(60),
-    max_segment_seconds: int = Form(120),
-    vad_trigger_seconds: int = Form(70),
+    vad_segment_threshold: int = Form(20),
+    max_segment_seconds: int = Form(30),
+    vad_trigger_seconds: int = Form(30),
     tmp_dir: str = Form(DEFAULT_TMP_DIR),
     save_srt: bool = Form(False),
 ) -> Dict[str, object]:
@@ -1309,9 +1309,9 @@ def transcribe_openai(
     skip_failed: bool = Form(False),
     max_retries: int = Form(10),
     num_threads: int = Form(8),
-    vad_segment_threshold: int = Form(60),
-    max_segment_seconds: int = Form(120),
-    vad_trigger_seconds: int = Form(70),
+    vad_segment_threshold: int = Form(20),
+    max_segment_seconds: int = Form(30),
+    vad_trigger_seconds: int = Form(30),
     tmp_dir: str = Form(DEFAULT_TMP_DIR),
     save_srt: bool = Form(False),
 ) -> Dict[str, object]:
