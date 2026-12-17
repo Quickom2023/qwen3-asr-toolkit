@@ -124,7 +124,8 @@ def stance_from_item(raw: Dict[str, object]) -> str:
 def _clean(value: object) -> str:
     if not isinstance(value, str):
         return ""
-    return QwenASR.remove_foreign_characters(value).strip()
+    # return QwenASR.remove_foreign_characters(value).strip()  # new model handles this
+    return value.strip()
 
 
 # ---------------------------------------------------------------- stage 1

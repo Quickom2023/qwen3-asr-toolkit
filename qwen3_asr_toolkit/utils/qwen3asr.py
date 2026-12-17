@@ -301,7 +301,7 @@ class QwenASR:
                 output = response_json["choices"][0]["message"]["content"]
                 language, recog_text = self._parse_asr_output(output)
                 recog_text = self.post_text_process(recog_text)
-                recog_text = self.remove_chinese_characters(recog_text)
+                # recog_text = self.remove_foreign_characters(recog_text)  # new model handles this
                 return language, recog_text
             except Exception as e:
                 try:
@@ -345,7 +345,7 @@ class QwenASR:
                 response_json = response.json()
                 language, recog_text = self._parse_audio_transcription_response(response_json)
                 recog_text = self.post_text_process(recog_text)
-                recog_text = self.remove_foreign_characters(recog_text)
+                # recog_text = self.remove_foreign_characters(recog_text)  # new model handles this
                 return language, recog_text
             except Exception as e:
                 try:
