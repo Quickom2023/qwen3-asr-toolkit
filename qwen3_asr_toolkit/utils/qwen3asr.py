@@ -39,12 +39,16 @@ class QwenASR:
         timeout_s: int = 300,
         temperature: Optional[float] = None,
         max_retries: int = MAX_API_RETRY,
+        language: Optional[str] = None,
+        transcript_mode: Optional[str] = None,
     ):
         self.api_url = api_url
         self.model = model
         self.timeout_s = timeout_s
         self.temperature = temperature
         self.max_retries = max_retries
+        self.language = None if language == "auto" else language
+        self.transcript_mode = transcript_mode
 
     def post_text_process(self, text, threshold=20):
         def fix_char_repeats(s, thresh):
@@ -175,7 +179,7 @@ class QwenASR:
         if isinstance(response_json, dict):
             text = response_json.get("text", "")
             # print(f"RAW TEXT: {text}")
-            language = response_json.get("language")
+            language = response_json.get("language") or self.language
 
             # Some servers return metadata inline in `text`, e.g.
             # "language Vietnamese<asr_text>...". Reuse qwen_asr parser if available.
@@ -258,7 +262,7 @@ class QwenASR:
         if self._is_audio_transcriptions_endpoint():
             if not local_file_path:
                 raise ValueError("Remote URL input is not supported for /v1/audio/transcriptions. Please provide a local file.")
-            return self._asr_audio_transcriptions(local_file_path, context)
+            return self._asr_audio_transcriptions(local_file_path)
 
         if local_file_path:
             wav_url = self._to_data_url(local_file_path)
@@ -311,19 +315,17 @@ class QwenASR:
             time.sleep(random.uniform(*API_RETRY_SLEEP))
         raise Exception(f"{display_ref} task failed!\n{response}")
 
-    def _asr_audio_transcriptions(self, file_path: str, context: str = ""):
+    def _asr_audio_transcriptions(self, file_path: str):
         response = None
         display_ref = file_path
 
         for _ in range(self.max_retries):
             try:
                 data = {}
-                if self.model:
-                    data["model"] = self.model
-                if context:
-                    data["prompt"] = context
-                if self.temperature is not None:
-                    data["temperature"] = str(self.temperature)
+                if self.language:
+                    data["language"] = self.language
+                if self.transcript_mode:
+                    data["transcript_mode"] = self.transcript_mode
 
                 mime_type, _ = mimetypes.guess_type(file_path)
                 if not mime_type:

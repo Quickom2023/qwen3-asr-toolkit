@@ -22,63 +22,82 @@ def _debug_log(message: str) -> None:
         print(f"[qwen3-asr-debug][pid={os.getpid()}] {message}", flush=True)
 
 
-def _validate_librosa_audio(wav_data: np.ndarray) -> None:
+def _validate_decoded_audio(wav_data: np.ndarray) -> None:
     if wav_data is None or len(wav_data) == 0:
-        raise ValueError("librosa returned empty audio.")
-    if np.isnan(wav_data).any() or np.isinf(wav_data).any():
-        raise ValueError("librosa returned NaN/Inf values.")
+        raise ValueError("decoded audio is empty.")
+    if not np.isfinite(np.sum(wav_data, dtype=np.float64)):
+        raise ValueError("decoded audio contains NaN/Inf values.")
+
+
+def _probe_channels(file_path: str) -> int:
+    process = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=channels", "-of", "csv=p=0", file_path,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if process.returncode != 0:
+        raise RuntimeError(process.stderr.decode("utf-8", errors="ignore").strip() or "ffprobe failed")
+    try:
+        return max(1, int(process.stdout.decode().strip().split(",")[0]))
+    except ValueError:
+        raise RuntimeError("no audio stream found")
+
+
+def _load_with_ffmpeg(file_path: str, max_seconds: Optional[float] = None) -> np.ndarray:
+    # ffmpeg streams the decode, so memory stays at the size of the 16 kHz mono
+    # result; librosa holds the whole file at its native rate and channel count first.
+    # The pan filter averages the channels like librosa: plain `-ac 1` is ~3 dB louder.
+    channels = _probe_channels(file_path)
+    command = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", file_path, "-vn"]
+    if channels > 1:
+        gain = 1.0 / channels
+        mix = "+".join(f"{gain}*c{i}" for i in range(channels))
+        command += ["-af", f"pan=mono|c0={mix}"]
+    command += ["-ar", str(WAV_SAMPLE_RATE), "-ac", "1"]
+    if max_seconds is not None:
+        command += ["-t", str(max_seconds)]
+
+    fd, raw_path = tempfile.mkstemp(suffix=".f32")
+    os.close(fd)
+    try:
+        process = subprocess.run(
+            command + ["-f", "f32le", raw_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if process.returncode != 0:
+            raise RuntimeError(process.stderr.decode("utf-8", errors="ignore").strip() or "ffmpeg failed")
+        wav_data = np.fromfile(raw_path, dtype=np.float32)
+    finally:
+        try:
+            os.remove(raw_path)
+        except OSError:
+            pass
+    _validate_decoded_audio(wav_data)
+    return wav_data
+
 
 def load_audio(file_path: str, max_seconds: Optional[float] = None) -> np.ndarray:
     """Decodes to 16 kHz mono float32; with max_seconds, stops decoding after that much audio."""
-    recovered_path = None
     try:
-        _debug_log(f"Using librosa to load audio from local file")
-        wav_data, _ = librosa.load(file_path, sr=WAV_SAMPLE_RATE, mono=True, duration=max_seconds)
-        _validate_librosa_audio(wav_data)
-        return wav_data
-    except Exception as librosa_e:
+        _debug_log("Using ffmpeg to load audio")
+        return _load_with_ffmpeg(file_path, max_seconds)
+    except Exception as ffmpeg_e:
+        _debug_log(f"ffmpeg decode rejected: {ffmpeg_e}")
         try:
-            _debug_log(f"librosa decode rejected: {librosa_e}")
-            with tempfile.NamedTemporaryFile(suffix="_recovered.wav", delete=False) as tmp:
-                recovered_path = tmp.name
-            _debug_log(f"Using ffmpeg to recreate audio")
-            command = [
-                "ffmpeg",
-                "-y",
-                "-i", file_path,
-                "-vn",
-                "-acodec", "pcm_s16le",
-                "-ar", str(WAV_SAMPLE_RATE),
-                "-ac", "1",
-            ]
-            if max_seconds is not None:
-                command += ["-t", str(max_seconds)]
-            command.append(recovered_path)
-            process = subprocess.run(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
-            if process.returncode != 0:
-                stderr_text = process.stderr.decode("utf-8", errors="ignore")
-                raise RuntimeError(f"FFmpeg error recreating audio: {stderr_text}")
-
-            wav_data, _ = sf.read(recovered_path, dtype="float32")
-            if isinstance(wav_data, np.ndarray) and wav_data.ndim > 1:
-                wav_data = wav_data.mean(axis=1)
+            wav_data, _ = librosa.load(file_path, sr=WAV_SAMPLE_RATE, mono=True, duration=max_seconds)
+            _validate_decoded_audio(wav_data)
             return wav_data
-        except Exception as ffmpeg_e:
+        except Exception as librosa_e:
             raise RuntimeError(
                 f"Failed to load audio from '{file_path}'. "
-                f"librosa_error={librosa_e}; ffmpeg_error={ffmpeg_e}"
+                f"ffmpeg_error={ffmpeg_e}; librosa_error={librosa_e}"
             )
-        finally:
-            if recovered_path and os.path.exists(recovered_path):
-                try:
-                    os.remove(recovered_path)
-                except OSError:
-                    pass
 
 
 def has_speech(wav: np.ndarray, worker_vad_model, threshold: float = 0.2) -> bool:

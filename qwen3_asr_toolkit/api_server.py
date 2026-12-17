@@ -72,6 +72,8 @@ from qwen3_asr_toolkit.utils.speaker_embedding import MODEL_VERSION, Embedder
 
 DEFAULT_CONTEXT = "Transcribe with punctuation. Preserve sentence meaning across pauses."
 DEFAULT_TMP_DIR = os.path.join(os.path.expanduser("~"), "qwen3-asr-cache")
+ASR_LANGUAGES = {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
+ASR_TRANSCRIPT_MODES = {"verbatim", "clean"}
 
 if load_dotenv and find_dotenv:
     load_dotenv(find_dotenv(usecwd=True), override=False)
@@ -644,6 +646,8 @@ def _transcribe_internal(
     vad_trigger_seconds: int,
     tmp_dir: str,
     save_srt: bool,
+    language: Optional[str] = None,
+    transcript_mode: Optional[str] = None,
 ) -> Dict[str, object]:
     _validate_input_file(input_file)
     os.makedirs(tmp_dir, exist_ok=True)
@@ -654,6 +658,8 @@ def _transcribe_internal(
         timeout_s=api_timeout,
         temperature=temperature,
         max_retries=max_retries,
+        language=language,
+        transcript_mode=transcript_mode,
     )
 
     wav = load_audio(input_file)
@@ -791,6 +797,8 @@ def _transcribe_uploaded_file(
     vad_trigger_seconds: int,
     tmp_dir: str,
     save_srt: bool,
+    language: Optional[str] = None,
+    transcript_mode: Optional[str] = None,
 ) -> Tuple[str, Dict[str, object]]:
     if file is None or not file.filename:
         raise HTTPException(status_code=400, detail="Missing file in request body field 'file'.")
@@ -822,12 +830,35 @@ def _transcribe_uploaded_file(
             vad_trigger_seconds=vad_trigger_seconds,
             tmp_dir=tmp_dir,
             save_srt=save_srt,
+            language=language,
+            transcript_mode=transcript_mode,
         )
         return original_name, transcription_result
     finally:
         file.file.close()
         shutil.rmtree(upload_dir, ignore_errors=True)
         _try_cleanup_cache_root(tmp_dir)
+
+
+def _normalize_asr_options(
+    language: Optional[str], transcript_mode: Optional[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    language = (language or "").strip().lower() or None
+    if language == "auto":
+        language = None
+    if language is not None and language not in ASR_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported language %r. Use 'auto' or one of: %s."
+            % (language, ", ".join(sorted(ASR_LANGUAGES))),
+        )
+    transcript_mode = (transcript_mode or "").strip().lower() or None
+    if transcript_mode is not None and transcript_mode not in ASR_TRANSCRIPT_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported transcript_mode %r. Use 'verbatim' or 'clean'." % transcript_mode,
+        )
+    return language, transcript_mode
 
 
 def _raise_as_http_error(exc: Exception) -> None:
@@ -1166,9 +1197,12 @@ def transcribe_upload(
     save_srt: bool = Form(False),
     include_srt: bool = Form(True),
     include_text: bool = Form(False),
+    language: Optional[str] = Form(None),
+    transcript_mode: Optional[str] = Form("verbatim"),
 ) -> Dict[str, object]:
     _verify_api_key(x_api_key)
     try:
+        language, transcript_mode = _normalize_asr_options(language, transcript_mode)
         original_name, transcription_result = _transcribe_uploaded_file(
             file=file,
             context=context,
@@ -1183,6 +1217,8 @@ def transcribe_upload(
             vad_trigger_seconds=vad_trigger_seconds,
             tmp_dir=tmp_dir,
             save_srt=save_srt,
+            language=language,
+            transcript_mode=transcript_mode,
         )
         result = _build_transcribe_response(
             transcription_result=transcription_result,
@@ -1204,6 +1240,7 @@ def transcribe_openai(
     temperature: float = Form(0.2),
     response_format: str = Form("json"),
     language: Optional[str] = Form(None),
+    transcript_mode: Optional[str] = Form("verbatim"),
     api_timeout: int = Form(300),
     skip_failed: bool = Form(False),
     max_retries: int = Form(10),
@@ -1214,10 +1251,10 @@ def transcribe_openai(
     tmp_dir: str = Form(DEFAULT_TMP_DIR),
     save_srt: bool = Form(False),
 ) -> Dict[str, object]:
-    del language
     # _verify_api_key(x_api_key)
 
     try:
+        language, transcript_mode = _normalize_asr_options(language, transcript_mode)
         _, transcription_result = _transcribe_uploaded_file(
             file=file,
             context=prompt,
@@ -1232,6 +1269,8 @@ def transcribe_openai(
             vad_trigger_seconds=vad_trigger_seconds,
             tmp_dir=tmp_dir,
             save_srt=save_srt,
+            language=language,
+            transcript_mode=transcript_mode,
         )
 
         normalized_format = response_format.strip().lower()
@@ -1265,6 +1304,7 @@ def transcribe_openai(
     temperature: float = Form(0.2),
     response_format: str = Form("json"),
     language: Optional[str] = Form(None),
+    transcript_mode: Optional[str] = Form("verbatim"),
     api_timeout: int = Form(300),
     skip_failed: bool = Form(False),
     max_retries: int = Form(10),
@@ -1275,10 +1315,10 @@ def transcribe_openai(
     tmp_dir: str = Form(DEFAULT_TMP_DIR),
     save_srt: bool = Form(False),
 ) -> Dict[str, object]:
-    del language
     _verify_api_key(x_api_key)
 
     try:
+        language, transcript_mode = _normalize_asr_options(language, transcript_mode)
         _, transcription_result = _transcribe_uploaded_file(
             file=file,
             context=prompt,
@@ -1293,6 +1333,8 @@ def transcribe_openai(
             vad_trigger_seconds=vad_trigger_seconds,
             tmp_dir=tmp_dir,
             save_srt=save_srt,
+            language=language,
+            transcript_mode=transcript_mode,
         )
 
         normalized_format = response_format.strip().lower()
